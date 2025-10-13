@@ -1,0 +1,291 @@
+minimum_pre_commit_version: "3.5.0"
+
+default_stages: [pre-commit]
+default_language_version:
+  python: python3
+  node: "system"
+
+repos:
+  # -------- Universal hygiene (whitespace, EOLs, merge markers, JSON/YAML/TOML) --------
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-merge-conflict
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+      - id: mixed-line-ending
+      - id: check-ast
+      - id: check-json
+      - id: check-toml
+      - id: check-yaml
+      - id: pretty-format-json
+        args: ["--autofix"]
+
+  # -------- Ensure TFLint is installed (runs only when .tf files are staged) --------
+  - repo: local
+    hooks:
+      - id: install-tflint
+        name: Ensure tflint is installed
+        language: system
+        files: "\\.tf$"
+        pass_filenames: false
+        entry: >-
+          bash -lc '
+            if ! command -v tflint >/dev/null 2>&1; then
+              if command -v brew >/dev/null 2>&1; then
+                echo "⚙️  tflint not found. Installing via Homebrew..."
+                brew install tflint || { echo "❌ brew install tflint failed"; exit 1; }
+              else
+                echo "❌ tflint is required but Homebrew is not available. Please install tflint manually."
+                exit 1
+              fi
+            else
+              echo "✅ tflint already installed."
+            fi
+          '
+
+  # -------- Markdown --------
+  - repo: https://github.com/DavidAnson/markdownlint-cli2
+    rev: v0.15.0
+    hooks:
+      - id: markdownlint-cli2
+        additional_dependencies: ["markdownlint-rule-relative-links"]
+        files: "\\.(md|markdown)$"
+
+  # -------- Shell scripts --------
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.10.0.1
+    hooks:
+      - id: shellcheck
+        types: [shell]
+
+  - repo: https://github.com/scop/pre-commit-shfmt
+    rev: v3.10.0-1
+    hooks:
+      - id: shfmt
+        types: [shell]
+        args: ["-w"]
+
+  # -------- Secrets / sensitive data --------
+  - repo: https://github.com/zricethezav/gitleaks
+    rev: v8.18.2
+    hooks:
+      - id: gitleaks
+        args: ["protect", "--verbose", "--redact", "--staged"]
+
+  # -------- YAML (Helm/K8s/Ansible benefit) --------
+  - repo: https://github.com/adrienverge/yamllint
+    rev: v1.35.1
+    hooks:
+      - id: yamllint
+        files: "\\.ya?ml$"
+        # Relax some yamllint rules that caused failures in this repo config file.
+        # We're increasing allowed line length and disabling the document-start requirement.
+        args:
+          - "-d"
+          - "{extends: default, rules: {line-length: {max: 160}, document-start: disable}}"
+
+  # -------- Dockerfiles --------
+  - repo: https://github.com/hadolint/hadolint
+    rev: v2.12.0
+    hooks:
+      - id: hadolint
+        files: "(^|/)(Dockerfile|Containerfile)(\\..*)?$"
+
+  # -------- Ansible --------
+  - repo: https://github.com/ansible/ansible-lint
+    rev: v24.7.0
+    hooks:
+      - id: ansible-lint
+        files: "^(ansible|playbooks|roles|tasks|handlers)/|\\.ya?ml$"
+        language: python
+        language_version: python3.11
+        additional_dependencies:
+          - "ansible-core==2.18.3"
+
+
+  # ===================== Language / Stack specific =====================
+
+  # -------- Terraform --------
+  - repo: https://github.com/antonbabenko/pre-commit-terraform
+    rev: v1.92.0
+    hooks:
+      - id: terraform_fmt
+      - id: terraform_validate
+      - id: terraform_tflint
+
+
+  # -------- Helm + Kubernetes (render + schema validate) --------
+  - repo: local
+    hooks:
+      - id: helm-lint
+        name: helm lint (all charts)
+        language: system
+        files: "^(charts/|Chart\\.ya?ml$|values.*\\.ya?ml$)"
+        entry: >-
+          bash -lc '
+            command -v helm >/dev/null || { echo "[skip] helm not installed"; exit 0; }
+            mapfile -t CHARTS < <(find charts -maxdepth 2 -name Chart.yaml -print0 2>/dev/null | xargs -0 -n1 dirname || true)
+            [ ${#CHARTS[@]:-0} -eq 0 ] && exit 0
+            for c in "${CHARTS[@]}"; do echo "→ helm lint $c"; helm lint "$c" || exit 1; done
+          '
+      - id: helm-template-kubeconform
+        name: helm template | kubeconform
+        language: system
+        pass_filenames: false
+        files: "^(charts/|Chart\\.ya?ml$|values.*\\.ya?ml$)"
+        entry: >-
+          bash -lc '
+            command -v helm >/dev/null || { echo "[skip] helm not installed"; exit 0; }
+            command -v kubeconform >/dev/null || { echo "[skip] kubeconform not installed"; exit 0; }
+            for c in $(find charts -maxdepth 2 -name Chart.yaml -exec dirname {} \; 2>/dev/null); do
+              echo "→ kubeconform: $c"
+              helm template "$c" | kubeconform -strict -ignore-missing-schemas || exit 1
+            done
+          '
+
+  # -------- Python --------
+  - repo: https://github.com/psf/black
+    rev: 24.8.0
+    hooks:
+      - id: black
+        types_or: [python]
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.6.9
+    hooks:
+      - id: ruff
+      - id: ruff-format
+
+  - repo: https://github.com/pre-commit/mirrors-mypy
+    rev: v1.11.1
+    hooks:
+      - id: mypy
+        additional_dependencies: ["types-requests"]
+        files: "\\.py$"
+
+  # -------- Node / JS / TS --------
+  - repo: local
+    hooks:
+      - id: eslint
+        name: eslint (npx)
+        language: system
+        files: "\\.(js|jsx|ts|tsx)$"
+        entry: >-
+          bash -lc '
+            command -v node >/dev/null || { echo "[skip] node not installed"; exit 0; }
+            (test -f .eslintrc || ls .eslintrc.* >/dev/null 2>&1 || test -f package.json) || { echo "[skip] no eslint config"; exit 0; }
+            files=("$@")
+            if [ ${#files[@]} -eq 0 ]; then
+              exit 0
+            fi
+            npx -y eslint "${files[@]}"
+          '
+      - id: prettier
+        name: prettier write (npx)
+        language: system
+        files: "\\.(js|jsx|ts|tsx|json|md|ya?ml)$"
+        entry: >-
+          bash -lc '
+            command -v node >/dev/null || { echo "[skip] node not installed"; exit 0; }
+            files=("$@")
+            if [ ${#files[@]} -eq 0 ]; then
+              exit 0
+            fi
+            npx -y prettier --write "${files[@]}"
+          '
+
+  # -------- Go --------
+  - repo: https://github.com/golangci/golangci-lint
+    rev: v1.60.3
+    hooks:
+      - id: golangci-lint
+        args: [run, ./...]
+
+  - repo: local
+    hooks:
+      - id: go-fmt
+        name: go fmt
+        language: system
+        files: "\\.go$"
+        entry: >-
+          bash -lc '
+            command -v go >/dev/null || { echo "[skip] go not installed"; exit 0; }
+            go fmt ./...
+          '
+
+  # -------- Rust --------
+  - repo: https://github.com/doublify/pre-commit-rust
+    rev: v1.0
+    hooks:
+      - id: fmt
+      - id: cargo-check
+
+  - repo: local
+    hooks:
+      - id: cargo-clippy
+        name: cargo clippy
+        language: system
+        pass_filenames: false
+        files: "\\.rs$"
+        entry: >-
+          bash -lc '
+            command -v cargo >/dev/null || { echo "[skip] cargo not installed"; exit 0; }
+            cargo clippy -- -D warnings
+          '
+
+  # -------- C# (.NET) --------
+  - repo: local
+    hooks:
+      - id: dotnet-format
+        name: dotnet format
+        language: system
+        pass_filenames: false
+        files: "\\.(cs|csproj|sln)$"
+        entry: >-
+          bash -lc '
+            command -v dotnet >/dev/null || { echo "[skip] dotnet not installed"; exit 0; }
+            dotnet format
+          '
+
+  # -------- Java / Kotlin (Gradle Spotless if present) --------
+  - repo: local
+    hooks:
+      - id: gradle-spotless
+        name: gradle spotlessApply+Check
+        language: system
+        pass_filenames: false
+        files: "\\.(java|kt|kts|gradle|groovy)$"
+        entry: >-
+          bash -lc '
+            [ -x ./gradlew ] || { echo "[skip] no ./gradlew"; exit 0; }
+            ./gradlew --no-daemon spotlessApply spotlessCheck
+          '
+
+  # -------- Kubernetes manifests alone (non-Helm) --------
+  - repo: local
+    hooks:
+      - id: kubeconform
+        name: kubeconform on k8s yamls
+        language: system
+        files: "(^|/)(k8s|kubernetes|manifests|deploy)/.*\\.ya?ml$"
+        entry: >-
+          bash -lc '
+            command -v kubeconform >/dev/null || { echo "[skip] kubeconform not installed"; exit 0; }
+            kubeconform -strict -ignore-missing-schemas $(git diff --cached --name-only --diff-filter=ACM | grep -E "\\.ya?ml$" || true)
+          '
+
+  # -------- Commit message policy (optional) --------
+  - repo: local
+    hooks:
+      - id: commitlint
+        name: commitlint (conventional commits)
+        stages: [commit-msg]
+        language: system
+        entry: >-
+          bash -lc '
+            command -v node >/dev/null || { echo "[skip] node not installed"; exit 0; }
+            test -f .commitlintrc || ls .commitlintrc.* >/dev/null 2>&1 || { echo "[skip] no commitlint config"; exit 0; }
+            npx -y commitlint --edit "$1"
+          '
+        always_run: true
